@@ -112,7 +112,9 @@ const S = {
     modifiers: [],
     ascension: 10,
     mapMode: "full",
+    seed: "",
   },
+  lastSeed: "",
   runMeta: null,
   lastMap: null,
   lastMapCtrl: null,
@@ -1541,6 +1543,43 @@ function showCharSelect(allowCancel) {
   });
   $("log").appendChild(cfgEl);
 
+  /* 4. 种子输入行（留空随机，兼容官方本体 0-9A-Z 种子） */
+  const seedEl = document.createElement("div");
+  seedEl.className = "ln";
+  seedEl.innerHTML = '<span class="ts">' + now() + "</span>" +
+    '<span class="tag t-cfg">[seed]</span>' +
+    '<span class="body cfg-row">' +
+      '<input id="seed-input" class="seed-inp" type="text" maxlength="24" spellcheck="false" autocomplete="off" placeholder="留空随机 / 输入种子" />' +
+      '<span class="cfg-btn" data-seed-clear="1">清空</span>' +
+      '<span class="dim">输入后直接点击上方角色或按 1-' + chars.length + " 开局</span>" +
+    "</span>";
+  const seedInput = seedEl.querySelector("#seed-input");
+  seedInput.value = S.cfg.seed || "";
+  seedInput.addEventListener("input", () => {
+    S.cfg.seed = normalizeSeed(seedInput.value);
+  });
+  seedInput.addEventListener("blur", () => {
+    S.cfg.seed = normalizeSeed(seedInput.value);
+    seedInput.value = S.cfg.seed;
+  });
+  seedInput.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      S.cfg.seed = normalizeSeed(seedInput.value);
+      seedInput.value = S.cfg.seed;
+      seedInput.blur();
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      seedInput.blur();
+    }
+  });
+  seedEl.querySelector("[data-seed-clear]").onclick = () => {
+    S.cfg.seed = "";
+    seedInput.value = "";
+    seedInput.focus();
+  };
+  $("log").appendChild(seedEl);
+
   if (canCancel) {
     const cancelEl = document.createElement("div");
     cancelEl.className = "ln optline";
@@ -2185,7 +2224,12 @@ async function send(payload, note) {
   return st;
 }
 
-function startRun(character, ascension, gameMode) {
+function normalizeSeed(raw) {
+  if (raw == null) return "";
+  return String(raw).trim().replace(/\s+/g, "").toUpperCase().replace(/O/g, "0").replace(/I/g, "1");
+}
+
+function startRun(character, ascension, gameMode, seed) {
   const chars = getCatalogCharacters();
   const chObj = findCharacter(character) || findCharacter(S.cfg.character) || chars[0] || { id: "Ironclad" };
   const maxAsc = getMaxAscension();
@@ -2193,10 +2237,12 @@ function startRun(character, ascension, gameMode) {
     ? Math.max(0, Math.min(maxAsc, Number(ascension)))
     : S.cfg.ascension;
   const mode = gameMode || S.cfg.gameMode || "Standard";
+  const effectiveSeed = normalizeSeed(seed !== undefined ? seed : S.cfg.seed);
 
   S.cfg.character = chObj.id;
   S.cfg.ascension = asc;
   S.cfg.gameMode = mode;
+  S.lastSeed = effectiveSeed;
   S.st = null;
   S.prev = null;
   S.targetIdx = 0;
@@ -2209,8 +2255,10 @@ function startRun(character, ascension, gameMode) {
       is_custom: Boolean(S.cfg.isCustom),
       modifiers: S.cfg.isCustom ? (S.cfg.modifiers || []) : [],
       ascension: asc,
+      ...(effectiveSeed ? { seed: effectiveSeed } : {}),
     },
-    "trace --profile=" + chObj.id.toLowerCase() + " --mode=" + mode.toLowerCase() + " --level=a" + asc
+    "trace --profile=" + chObj.id.toLowerCase() + " --mode=" + mode.toLowerCase() + " --level=a" + asc +
+      (effectiveSeed ? " --seed=" + effectiveSeed : "")
   );
 }
 
@@ -3245,14 +3293,36 @@ function runCommand(text) {
   if (/^\/?(help|\?)$/.test(low)) {
     say("⏺", "快捷键与命令");
     say("⎿", "1-9 选/出牌（支持 '1 2' 指定目标）· e 结束回合 · u 撤回上一步 · r 重打本场 · b 回地图", "dim");
-    say("⎿", "m 全图 · p 抽牌/洗牌预测 · tr 变化牌预测 · 悬停药水看预测 · d 牌组 · n 选人/模式/进阶 · a0–a10", "dim");
+    say("⎿", "m 全图 · p 抽牌/洗牌预测 · tr 变化牌预测 · 悬停药水看预测 · d 牌组 · n 选人/模式/进阶/种子 · a0–a10", "dim");
+    say("⎿", "new silent a10 seed=00002H9ZA7 指定种子开局 · seed <种子> / seed clear · lang zh / lang en", "dim");
     return;
   }
   if (/^\/?(status|s)$/.test(low)) {
     const p = S.st?.player || {};
     const asc = S.st?.context?.ascension ?? S.cfg.ascension;
     const gm = S.st?.context?.game_mode || S.cfg.gameMode;
-    say("⏺", (p.name || S.cfg.character) + " " + getModeTitle(gm) + " A" + asc + " · hp " + (p.hp || "?") + "/" + (p.max_hp || "?") + " · gold " + (p.gold || 0));
+    const activeSeed = S.st?.context?.seed || S.lastSeed;
+    say("⏺", (p.name || S.cfg.character) + " " + getModeTitle(gm) + " A" + asc +
+      (activeSeed ? " · seed " + activeSeed : "") +
+      " · hp " + (p.hp || "?") + "/" + (p.max_hp || "?") + " · gold " + (p.gold || 0));
+    return;
+  }
+
+  const seedCmdMatch = t.match(/^\/?seed(?:\s*[:=]?\s*(.*))?$/i);
+  if (seedCmdMatch) {
+    const raw = (seedCmdMatch[1] || "").trim();
+    if (!raw || /^(clear|reset|none|random|随机|清空)$/i.test(raw)) {
+      S.cfg.seed = "";
+      const si = $("seed-input");
+      if (si) si.value = "";
+      line("cfg", "已清空自定义种子（下次开局将随机生成）", "t-cfg");
+    } else {
+      const norm = normalizeSeed(raw);
+      S.cfg.seed = norm;
+      const si = $("seed-input");
+      if (si) si.value = norm;
+      line("cfg", "已设置开局种子: <span class='y'>" + esc(norm) + "</span>（点选角色或输入 new 角色名 开局）", "t-cfg");
+    }
     return;
   }
 
@@ -3263,32 +3333,53 @@ function runCommand(text) {
   if (newMatch) {
     const rest = (newMatch[1] || "").trim();
     if (!rest) { showCharSelect(true); return; }
-    let ch = null, asc = null, gm = null;
+    let ch = null, asc = null, gm = null, seedArg = undefined;
     rest.split(/\s+/).forEach((tok) => {
+      const sm = tok.match(/^seed[:=](.+)$/i);
+      if (sm) { seedArg = normalizeSeed(sm[1]); return; }
       const am = tok.toLowerCase().match(/^a(\d{1,2})$/);
       if (am) { asc = Number(am[1]); return; }
       const mFound = getCatalogModes().find((m) => m.id.toLowerCase() === tok.toLowerCase() || stripRich(m.title) === tok);
       if (mFound) { gm = mFound.id; return; }
       const found = findCharacter(tok);
-      if (found) ch = found;
+      if (found) { ch = found; return; }
+      if (/^[0-9a-zA-Z]{4,24}$/.test(tok)) { seedArg = normalizeSeed(tok); }
     });
-    if (ch) { startRun(ch.id, asc != null ? asc : S.cfg.ascension, gm); return; }
+    if (seedArg !== undefined) {
+      S.cfg.seed = seedArg;
+      const si = $("seed-input");
+      if (si) si.value = seedArg;
+    }
+    if (ch) { startRun(ch.id, asc != null ? asc : S.cfg.ascension, gm, seedArg); return; }
     if (gm) { setGameMode(gm, false); return; }
-    if (asc != null) { setAscension(asc); showCharSelect(true); return; }
+    if (asc != null || seedArg !== undefined) {
+      if (asc != null) setAscension(asc);
+      showCharSelect(true);
+      return;
+    }
     line("err", "未识别角色/模式: " + esc(rest), "t-err");
     return;
   }
 
   const directParts = t.split(/\s+/);
   const directChar = findCharacter(directParts[0]);
-  if (directChar && directParts.length <= 2) {
+  if (directChar && directParts.length <= 3) {
     let asc = S.cfg.ascension;
-    if (directParts[1]) {
-      const am = directParts[1].toLowerCase().match(/^a?(\d{1,2})$/);
-      if (am) asc = Number(am[1]);
+    let seedArg = undefined;
+    let ok = true;
+    for (let k = 1; k < directParts.length; k++) {
+      const tok = directParts[k];
+      const sm = tok.match(/^seed[:=](.+)$/i);
+      if (sm) { seedArg = normalizeSeed(sm[1]); continue; }
+      const am = tok.toLowerCase().match(/^a?(\d{1,2})$/);
+      if (am) { asc = Number(am[1]); continue; }
+      if (/^[0-9a-zA-Z]{4,24}$/.test(tok)) { seedArg = normalizeSeed(tok); continue; }
+      ok = false;
     }
-    startRun(directChar.id, asc);
-    return;
+    if (ok) {
+      startRun(directChar.id, asc, undefined, seedArg);
+      return;
+    }
   }
 
   if (/^\/?(reload|restart)$/.test(low)) { reloadEngine(); return; }
@@ -3674,14 +3765,16 @@ document.addEventListener("click", (e) => {
 
 document.addEventListener("keydown", (e) => {
   if (e.metaKey || e.ctrlKey || e.altKey) return;
+  const activeTag = document.activeElement?.tagName;
+  const inInput = activeTag === "INPUT" || activeTag === "TEXTAREA";
   if (e.key === "Escape") {
     e.preventDefault();
-    if (document.activeElement === $("cmd")) { $("cmd").blur(); return; }
+    if (inInput) { document.activeElement.blur(); return; }
     togglePanic();
     return;
   }
   if (S.panic) return;
-  if (document.activeElement === $("cmd")) return;
+  if (inInput) return;
 
   if (e.key === "/") { e.preventDefault(); $("cmd").focus(); return; }
 
