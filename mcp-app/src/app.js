@@ -62,15 +62,33 @@ app.ontoolresult = () => {};
 
 async function api(payload) {
   if (transportMode === "http") {
+    if (typeof window !== "undefined" && window.location?.protocol === "file:") {
+      return {
+        type: "error",
+        message: "请通过 `npm run web` 启动本地服务后在浏览器打开 http://127.0.0.1:8765，不要直接双击 HTML 文件",
+      };
+    }
     try {
       const r = await fetch("/api/cmd", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload || {}),
       });
-      return await r.json();
+      const text = await r.text();
+      let data = null;
+      try { data = text ? JSON.parse(text) : {}; } catch { /* non-JSON */ }
+      if (!r.ok) {
+        return {
+          type: "error",
+          message: (data && data.message) || `HTTP ${r.status}: ${(text || r.statusText || "request failed").slice(0, 120)}`,
+        };
+      }
+      return data || { type: "ok" };
     } catch (err) {
-      return { type: "error", message: err?.message || String(err) };
+      return {
+        type: "error",
+        message: "无法连接本地服务（请确认 `npm run web` 正在运行）: " + (err?.message || String(err)),
+      };
     }
   }
   if (!hostConnected) {
@@ -3427,6 +3445,15 @@ function runCommand(text) {
     }
   }
 
+  const themeMatch = low.match(/^\/?theme\s+(dark|light|auto)$/);
+  if (themeMatch) {
+    const mode = themeMatch[1];
+    applyStandaloneTheme(mode === "auto" ? "" : mode);
+    if (S.lastMap && S.lastMapCtrl?.rerender) S.lastMapCtrl.rerender();
+    line("cfg", "主题已切换: " + mode, "t-cfg");
+    return;
+  }
+
   const langMatch = low.match(/^\/?lang\s+(zh|cn|en)$/);
   if (langMatch) {
     switchLang(langMatch[1] === "en" ? "en" : "zh");
@@ -3846,6 +3873,18 @@ $("cmd").addEventListener("keydown", (e) => {
     transportMode = "http";
     hostConnected = true;
     applyStandaloneTheme();
+    if (window.matchMedia) {
+      const mq = window.matchMedia("(prefers-color-scheme: light)");
+      mq.addEventListener?.("change", () => {
+        const qsTheme = new URLSearchParams(window.location.search).get("theme");
+        if (!qsTheme && !GCFG.theme) {
+          applyStandaloneTheme();
+          if (S.lastMap && S.lastMapCtrl?.rerender) S.lastMapCtrl.rerender();
+        }
+      });
+    }
+    const qsSeed = new URLSearchParams(window.location.search).get("seed") || GCFG.seed || "";
+    if (qsSeed) S.cfg.seed = normalizeSeed(qsSeed);
   } else {
     try {
       await app.connect();

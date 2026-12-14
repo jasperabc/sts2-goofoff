@@ -27,8 +27,14 @@ const ENGINE_ROOT = path.join(REPO_ROOT, "engine");
 const args = process.argv.slice(2);
 const skipExtract = args.includes("--skip-extract");
 const skipUi = args.includes("--skip-ui");
-const gameDirIdx = args.indexOf("--game-dir");
-const explicitGameDir = gameDirIdx >= 0 ? args[gameDirIdx + 1] : null;
+let explicitGameDir = null;
+for (let i = 0; i < args.length; i++) {
+  if (args[i] === "--game-dir" && i + 1 < args.length) {
+    explicitGameDir = args[++i];
+  } else if (args[i].startsWith("--game-dir=")) {
+    explicitGameDir = args[i].slice("--game-dir=".length);
+  }
+}
 let detectedSteam = null;
 
 function run(cmd, cmdArgs, cwd, extraEnv = {}) {
@@ -52,18 +58,18 @@ if (!skipExtract) {
     console.error("Please pass --game-dir \"/path/to/Slay the Spire 2\" or set STS2_GAME_DIR.");
     process.exit(1);
   }
-  console.log(`[1/4] Detected STS2 DLL dir: ${detected.dllDir}`);
+  console.log(`[1/5] Detected STS2 DLL dir: ${detected.dllDir}`);
   const dlls = syncGameDlls(detected.dllDir, path.join(ENGINE_ROOT, "lib"));
   console.log(`      Synced ${dlls.length} DLL references into engine/lib/ (gitignored)`);
 
   if (detected.pckPath) {
     const count = extractLocalizationFromPck(detected.pckPath, ENGINE_ROOT);
-    console.log(`[2/4] Extracted ${count} localization tables from ${path.basename(detected.pckPath)}`);
+    console.log(`[2/5] Extracted ${count} localization tables from ${path.basename(detected.pckPath)}`);
   } else {
-    console.warn("[2/4] Warning: SlayTheSpire2.pck not found; continuing without refreshing localization.");
+    console.warn("[2/5] Warning: SlayTheSpire2.pck not found; continuing without refreshing localization.");
   }
 } else {
-  console.log("[1-2/4] Skipping DLL & PCK extraction (--skip-extract)");
+  console.log("[1-2/5] Skipping DLL & PCK extraction (--skip-extract)");
 }
 
 // 3. Build GodotStubs, apply headless IL patch to local copy of sts2.dll, then build Sts2Headless
