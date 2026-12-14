@@ -3,7 +3,7 @@
  * Powers Antigravity MCP App, Standalone Web/IDE Webview, and Pure Terminal TUI
  * with Warm Standby .NET worker pooling and deterministic 3-tier undo.
  */
-import { spawn } from "node:child_process";
+import { spawn, execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -172,12 +172,37 @@ class EngineWorker {
   }
 }
 
-function resolveDefaultLang(explicit) {
-  const raw = (explicit || process.env.STS2_LANG || "").toLowerCase();
+function isGenericPosixLocale(loc) {
+  if (!loc) return true;
+  const base = loc.split(".")[0].toLowerCase();
+  return base === "c" || base === "posix";
+}
+
+function detectMacSystemLang() {
+  if (process.platform !== "darwin") return "";
+  try {
+    const out = execFileSync("defaults", ["read", "-g", "AppleLanguages"], {
+      encoding: "utf8",
+      timeout: 500,
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    const m = out.match(/"([^"]+)"/);
+    return (m ? m[1] : "").toLowerCase();
+  } catch {
+    return "";
+  }
+}
+
+function resolveDefaultLang(explicit, savedLang) {
+  const raw = (explicit || process.env.STS2_LANG || savedLang || "").toLowerCase();
   if (raw.startsWith("en")) return "en";
   if (raw.startsWith("zh")) return "zh";
-  const envLocale = (process.env.LC_ALL || process.env.LANG || "").toLowerCase();
-  if (envLocale) return envLocale.startsWith("zh") ? "zh" : "en";
+  const envLocale = (process.env.LC_ALL || process.env.LC_MESSAGES || process.env.LANG || "").trim();
+  if (envLocale && !isGenericPosixLocale(envLocale)) {
+    return envLocale.toLowerCase().startsWith("zh") ? "zh" : "en";
+  }
+  const macLang = detectMacSystemLang();
+  if (macLang) return macLang.startsWith("zh") ? "zh" : "en";
   try {
     const intlLocale = Intl.DateTimeFormat().resolvedOptions().locale.toLowerCase();
     return intlLocale.startsWith("zh") ? "zh" : "en";
@@ -189,11 +214,12 @@ function resolveDefaultLang(explicit) {
 export class HeadlessEngine {
   constructor(options = {}) {
     this.paths = resolveEnginePaths(options.engineDir);
-    this.lang = resolveDefaultLang(options.lang);
     this.dataDir = options.dataDir || path.join(os.homedir(), ".sts2-goofoff");
     fs.mkdirSync(this.dataDir, { recursive: true });
     this.prefsPath = path.join(this.dataDir, "prefs.json");
     this.checkpointPath = path.join(this.dataDir, "checkpoint.json");
+    const savedPrefs = this.loadPrefs();
+    this.lang = resolveDefaultLang(options.lang, savedPrefs?.lang);
     this.disguise = {
       name: options.disguise?.name || "Build Trace",
       subtitle: options.disguise?.subtitle || "pipeline inspector",
@@ -222,6 +248,8 @@ export class HeadlessEngine {
   loadPrefs() {
     try {
       const parsed = JSON.parse(fs.readFileSync(this.prefsPath, "utf8"));
+      const rawLang = typeof parsed.lang === "string" ? parsed.lang.toLowerCase() : "";
+      const lang = rawLang === "zh" || rawLang === "en" ? rawLang : undefined;
       return {
         character: typeof parsed.character === "string" ? parsed.character : DEFAULT_PREFS.character,
         gameMode: typeof parsed.gameMode === "string" ? parsed.gameMode : DEFAULT_PREFS.gameMode,
@@ -231,6 +259,7 @@ export class HeadlessEngine {
           ? Math.max(0, Math.min(20, parsed.ascension))
           : DEFAULT_PREFS.ascension,
         mapMode: parsed.mapMode === "local" ? "local" : "full",
+        ...(lang ? { lang } : {}),
       };
     } catch {
       return { ...DEFAULT_PREFS };
@@ -243,6 +272,7 @@ export class HeadlessEngine {
     next.mapMode = next.mapMode === "local" ? "local" : "full";
     next.isCustom = Boolean(next.isCustom);
     next.modifiers = Array.isArray(next.modifiers) ? next.modifiers : [];
+    if (next.lang !== "zh" && next.lang !== "en") delete next.lang;
     try {
       fs.writeFileSync(this.prefsPath, JSON.stringify(next, null, 2), "utf8");
     } catch {
@@ -605,6 +635,17 @@ export class HeadlessEngine {
           return await this._reloadEngine();
         } catch (err) {
           return { type: "error", message: `热重启引擎失败: ${err?.message || err}` };
+        }
+      }
+
+      if (cmd === "set_lang") {
+        const nextLang = String(payload.lang || "").toLowerCase().startsWith("en") ? "en" : "zh";
+        this.lang = nextLang;
+        this.savePrefs({ lang: nextLang });
+        try {
+          return await this._reloadEngine();
+        } catch (err) {
+          return { type: "error", message: `切换语言失败: ${err?.message || err}` };
         }
       }
 

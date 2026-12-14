@@ -3336,6 +3336,12 @@ function runCommand(text) {
     }
   }
 
+  const langMatch = low.match(/^\/?lang\s+(zh|cn|en)$/);
+  if (langMatch) {
+    switchLang(langMatch[1] === "en" ? "en" : "zh");
+    return;
+  }
+
   const dpMatch = low.match(/^\/?(?:dp|discard|drop)\s*(\d+)$/);
   if (dpMatch) { discardPotion(Number(dpMatch[1])); return; }
   if (/^\/?(leave|exit)$/.test(low) && (S.st?.decision === "shop" || S.st?.decision === "rest_site")) {
@@ -3407,6 +3413,25 @@ async function reloadEngine() {
     await apply(r.state);
   } else {
     line("ok", "引擎热重启完成", "t-ok");
+    showCharSelect(false);
+  }
+}
+async function switchLang(nextLang) {
+  const label = nextLang === "en" ? "English" : "简体中文";
+  userLine("lang " + nextLang);
+  line("sync", `正在切换语言为 ${label} 并保留当前进度...`, "t-io");
+  const r = await api({ cmd: "set_lang", lang: nextLang });
+  if (!r || r.type === "error") {
+    line("err", esc(r?.message || "切换语言失败"), "t-err");
+    return;
+  }
+  if (r.catalog) S.catalog = r.catalog;
+  if (r.meta) S.runMeta = r.meta;
+  if (r.resumed && r.state && r.state.decision) {
+    line("ok", `语言已切换为 ${label} · 已保留当前进度`, "t-ok");
+    await apply(r.state);
+  } else {
+    line("ok", `语言已切换为 ${label}`, "t-ok");
     showCharSelect(false);
   }
 }
