@@ -37,7 +37,8 @@ export function resolveEnginePaths(explicitEngineDir = null) {
 }
 
 class EngineWorker {
-  constructor({ engineBase, engineDll, engineLib }) {
+  constructor({ engineBase, engineDll, engineLib }, preview = false) {
+    this.preview = preview;
     this.engineBase = engineBase;
     this.engineDll = engineDll;
     this.engineLib = engineLib;
@@ -61,6 +62,7 @@ class EngineWorker {
           }
         : {}),
       STS2_LIB: this.engineLib,
+      STS2_PREVIEW_WORKER: this.preview ? "1" : "0",
       STS2_GAME_DIR: this.engineLib,
       DOTNET_CLI_TELEMETRY_OPTOUT: "1",
     };
@@ -591,9 +593,34 @@ export class HeadlessEngine {
     }
   }
 
+  async _previewTargets({ action, args }) {
+    const state = this.lastState;
+    if (state?.decision !== "combat_play" || !this.roomCheckpoint || !this.enterAction)
+      return { type: "error", message: "No combat checkpoint" };
+    // A preview consumes a whole action. Never use the active or undo worker.
+    const worker = new EngineWorker(this.paths, true);
+    try {
+      const copy = await worker.send({
+        cmd: "replay_actions", json: this.roomCheckpoint,
+        actions: [this.enterAction, ...this.actionLog], lang: this.lang,
+      });
+      if (copy.type === "error") return copy;
+      const fields = ["decision", "round", "energy", "hand", "enemies", "orbs",
+        "player_powers", "draw_pile_count", "discard_pile_count", "target_rng"];
+      if (!state.target_rng || fields.some(k => JSON.stringify(state[k]) !== JSON.stringify(copy[k])))
+        return { type: "error", message: "Combat replay mismatch" };
+      return await worker.send({ cmd: "preview_action", action, args });
+    } catch (err) {
+      return { type: "error", message: err.message };
+    } finally {
+      worker.kill();
+    }
+  }
+
   async handleCommand(payload) {
     return this._enqueue(async () => {
       const cmd = payload?.cmd;
+      if (cmd === "preview_targets") return this._previewTargets(payload);
 
       if (cmd === "get_init") {
         try {
