@@ -68,10 +68,7 @@ function normalizeSeed(raw) {
 }
 
 /* ---------- ANSI helpers ---------- */
-const A = {
-  rst: "\x1b[0m",
-  bold: "\x1b[1m",
-  dim: "\x1b[2m",
+const mapColors = {
   red: "\x1b[31m",
   green: "\x1b[32m",
   yellow: "\x1b[33m",
@@ -85,6 +82,14 @@ const A = {
   brightYellow: "\x1b[93m",
   brightMagenta: "\x1b[95m",
   brightRed: "\x1b[91m",
+};
+
+// Use the terminal default foreground outside the map, including on light themes.
+const A = {
+  ...Object.fromEntries(Object.keys(mapColors).map(key => [key, ""])),
+  rst: "\x1b[0m",
+  bold: "\x1b[1m",
+  dim: "\x1b[2m",
   inv: "\x1b[7m",
   cls: "\x1b[2J\x1b[H",
 };
@@ -374,7 +379,7 @@ const T = {
   catalog: null,
   st: null,
   phase: "setup", // "setup" | "play"
-  overlay: null,  // null | "deck" | "map" | "piles" | "potions"
+  overlay: null,  // null | "deck" | "map" | "piles" | "potions" | "relics" | "inspect"
   overlayCursor: 0,
   overlayData: null,
   cursor: 0,
@@ -614,8 +619,80 @@ function describeCardLines(c, rightW, inCombat = false, explicitCost = null) {
   return lines;
 }
 
+function powerDetails(st) {
+  const items = [];
+  function add(owner, powers) {
+    for (const pw of powers || []) {
+      const amount = pw.amount == null ? "" : " ×" + pw.amount;
+      const desc = fillVars(pw.description || "", { ...pw.vars, Amount: pw.amount });
+      items.push({ name: owner + " · " + pw.name + amount,
+        detail: desc || L("暂无效果说明", "No description available") });
+    }
+  }
+  add(L("我方", "Player"), st.player_powers);
+  (st.enemies || []).forEach((e, i) => add("#" + (i + 1) + " " + e.name, e.powers));
+  return items;
+}
+
+async function inspectCombat(key) {
+  const st = T.st;
+  T.overlay = "inspect";
+  T.overlayCursor = 0;
+  const panel = T.overlayData = { key, items: [], title: "", note: "" };
+  if (key === "a") {
+    panel.title = L("状态与能力", "Effects & Powers");
+    panel.items = powerDetails(st);
+    panel.note = L("双方均无状态", "No active effects");
+    return;
+  }
+  const end = key === "f";
+  const card = st.hand?.[T.cursor];
+  panel.title = end ? L("结束回合 · 闪电球", "End turn · Lightning") : (card?.name || L("出牌", "Play"));
+  if (!end && !card) { panel.note = L("没有选中手牌", "No card selected"); return; }
+  panel.note = L("正在独立模拟…", "Simulating…");
+  await draw();
+  const result = await engine.handleCommand({
+    cmd: "preview_targets", action: end ? "end_turn" : "play_card",
+    args: end ? {} : { card_index: T.cursor, target_index: clampTargetIdx(st.enemies || []) },
+  });
+  if (result.type !== "target_preview") {
+    panel.note = L("无法预测：", "Preview unavailable: ") + (result.message || "");
+    return;
+  }
+  const sources = { lightning: L("闪电放电", "Lightning"), evoke: L("闪电激发", "Lightning evoke") };
+  for (const hit of result.hits) {
+    if (end && !sources[hit.source]) continue;
+    const source = sources[hit.source] || (card?.id?.endsWith(hit.source) ? card.name : hit.source);
+    const enemy = st.enemies[hit.index];
+    const target = enemy ? "#" + (hit.index + 1) + " " + enemy.name : L("新增敌人", "New enemy");
+    panel.items.push({ name: source + " → " + target,
+      detail: enemy ? "HP " + enemy.hp + "/" + enemy.max_hp + " · " + L("当前格挡 ", "Current block ") + (enemy.block || 0) : target });
+  }
+  panel.note = result.decision === "card_select" ? L("后续需要选牌", "Further selection required")
+    : end ? L("未触发闪电球", "No Lightning triggered") : L("未记录到卡牌或闪电球伤害", "No card or Lightning hits recorded");
+}
+
 async function refreshRightPeek(rightW) {
   const st = T.st;
+
+  if (T.overlay === "inspect") {
+    const item = T.overlayData.items[T.overlayCursor];
+    T.peekTitle = item?.name || T.overlayData.title;
+    T.peekLines = wrapText(item?.detail || T.overlayData.note, rightW);
+    return;
+  }
+
+  if (T.overlay === "relics") {
+    const relic = st?.player?.relics?.[T.overlayCursor];
+    T.peekTitle = L("遗物详情", "Relic Details") + (relic ? " · " + relic.name : "");
+    T.peekLines = [];
+    if (!relic) return;
+    if (relic.used_up) T.peekLines.push(L("已耗尽", "Used up"));
+    if (relic.show_counter) T.peekLines.push(L("当前计数", "Counter") + ": " + relic.counter);
+    const desc = fillVars(relic.description || "", relic.vars);
+    T.peekLines.push(...wrapText(desc || L("暂无效果说明", "No description available"), rightW));
+    return;
+  }
 
   if (T.overlay === "potions") {
     const pts = st?.player?.potions || [];
@@ -897,7 +974,7 @@ async function refreshRightPeek(rightW) {
 
   T.peekTitle = L("实时状态", "Live Inspector");
   T.peekLines = [
-    `${A.dim}${L("u 撤回 · r 重打 · b 回图 · d 牌组 · m 地图 · p 牌堆 · P 药水", "u Undo · r Retry · b Map · d Deck · m Map · p Piles · P Potions")}${A.rst}`,
+    `${A.dim}${L("u 撤回 · r 重打 · b 回图 · d 牌组 · m 地图 · p 牌堆 · o 药水", "u Undo · r Retry · b Map · d Deck · m Map · p Piles · o Potions")}${A.rst}`,
     `${A.dim}${L(": 命令栏 · R 热重启引擎 · L 切换语言 · Esc 老板键", ": Cmd bar · R Reload engine · L Lang · Esc Boss key")}${A.rst}`,
   ];
 }
@@ -925,6 +1002,27 @@ function sliceWindow(total, cursor, maxVisible) {
 
 function renderOverlayLeft(leftW, maxRows) {
   const out = [];
+  if (T.overlay === "inspect") {
+    const { items, title, key, note } = T.overlayData;
+    out.push(A.bold + title + A.rst + "  ↑/↓ · " + key + "/Esc");
+    if (!items.length) return [...out, ...wrapText(note, leftW)];
+    const win = sliceWindow(items.length, T.overlayCursor, Math.max(1, maxRows - 1));
+    for (let i = win.start; i < win.end; i++)
+      out.push((i === T.overlayCursor ? "▸ " : "  ") + (i + 1) + ". " + items[i].name);
+    return out;
+  }
+  if (T.overlay === "relics") {
+    const relics = T.st?.player?.relics || [];
+    out.push(`${A.bold}${L("遗物", "Relics")} (${relics.length})${A.rst}  ${L("↑/↓ 选择 · i/Esc 关闭", "↑/↓ Select · i/Esc Close")}`);
+    if (!relics.length) out.push(L("当前没有遗物", "No relics held"));
+    const win = sliceWindow(relics.length, T.overlayCursor, Math.max(1, maxRows - 1));
+    for (let i = win.start; i < win.end; i++) {
+      const r = relics[i];
+      const prefix = i === T.overlayCursor ? A.brightYellow + "▸ " : "  ";
+      out.push(`${prefix}${i + 1}. ${r.name}${r.show_counter ? ` [${r.counter}]` : ""}${A.rst}`);
+    }
+    return out;
+  }
   if (T.overlay === "deck") {
     const cards = T.st?.player?.deck || [];
     out.push(`${A.bold}${A.brightCyan}${L(`当前牌组 (${cards.length} 张)`, `Current Deck (${cards.length} cards)`)}${A.rst} ${A.dim}(${L("↑/↓ 查看详情 · d/Esc 关闭", "↑/↓ Inspect · d/Esc Close")})${A.rst}`);
@@ -956,41 +1054,51 @@ function renderOverlayLeft(leftW, maxRows) {
 
   if (T.overlay === "piles") {
     const r = T.overlayData || {};
-    out.push(`${A.bold}${A.brightCyan}${L("牌堆实时透视", "Live Pile Inspector")}${A.rst} ${A.dim}(${L("p/Esc 关闭", "p/Esc Close")})${A.rst}`);
-    out.push("");
-    out.push(`${A.brightYellow}${L("抽牌堆", "Draw Pile")} (${r.draw_count ?? 0}) ${A.dim}▸=${L("下一张", "next")}${A.rst}`);
-    const draw = r.draw || [];
-    if (!draw.length) out.push(`  ${A.dim}(${L("空", "empty")})${A.rst}`);
-    else {
-      for (let i = 0; i < draw.length; i += 2) {
-        const pair = draw.slice(i, i + 2).map((c, k) => `${i + k === 0 ? A.brightYellow + "▸" + A.rst : ""}${fmtCard(c)}`).join("   ");
-        out.push(`  ${pair}`);
+    function addPile(label, cards = [], count = cards.length) {
+      out.push(A.bold + label + " (" + count + ")" + A.rst);
+      if (!cards.length) out.push("  " + L("空", "Empty"));
+      let line = "";
+      for (const card of cards) {
+        const name = card.name || card.id || "?";
+        if (line && displayWidth(line + " · " + name) > leftW) {
+          out.push(...wrapText(line, leftW));
+          line = "";
+        }
+        line += (line ? " · " : "") + name;
       }
+      if (line) out.push(...wrapText(line, leftW));
     }
-    if (r.next_shuffle?.length) {
-      out.push("");
-      out.push(`${A.cyan}${L("洗牌后顺序预测", "Next Shuffle Order")} (${r.next_shuffle.length})${A.rst}`);
-      out.push("  " + r.next_shuffle.slice(0, 14).map((c) => `${rarityColor(c.rarity, c.type)}${c.name}${A.rst}`).join(" · "));
+    const draw = r.draw || [];
+    out.push(L("抽牌堆", "Draw Pile") + " (" + (r.draw_count ?? draw.length) + ") ▸=" + L("下一张", "next"));
+    for (let i = 0; i < draw.length; i += 2) {
+      const pair = draw.slice(i, i + 2).map((c, k) => (i + k === 0 ? "▸" : "") + fmtCard(c));
+      out.push(...(displayWidth(pair.join("   ")) <= leftW ? [pair.join("   ")] : pair));
     }
-    if (r.discard?.length) {
-      out.push("");
-      out.push(`${A.dim}${L("弃牌堆", "Discard")} (${r.discard_count ?? r.discard.length}): ${r.discard.slice(0, 14).map((c) => c.name).join(" · ")}${A.rst}`);
-    }
-    if (r.exhaust?.length) {
-      out.push(`${A.dim}${L("消耗堆", "Exhaust")} (${r.exhaust_count ?? r.exhaust.length}): ${r.exhaust.slice(0, 14).map((c) => c.name).join(" · ")}${A.rst}`);
-    }
-    return out;
+    T.discardRow = out.length;
+    addPile(L("弃牌堆", "Discard"), r.discard || [], r.discard_count);
+    if (r.exhaust?.length) addPile(L("消耗堆", "Exhaust"), r.exhaust, r.exhaust_count);
+    if (r.next_shuffle?.length) addPile(L("洗牌后顺序预测", "Next Shuffle Order"), r.next_shuffle);
+
+    const height = Math.max(1, maxRows - 1);
+    T.pileMaxScroll = Math.max(0, out.length - height);
+    T.overlayCursor = Math.min(T.overlayCursor, T.pileMaxScroll);
+    const start = T.overlayCursor;
+    const hint = L("↓↑ 滚动 · c 弃牌 · p/Esc 关闭", "↓↑ Scroll · c Discard · p/Esc Close");
+    return [hint, ...out.slice(start, start + height)];
+
   }
 
   if (T.overlay === "map") {
     const m = T.overlayData || {};
-    const nodes = m.nodes || [];
+    const nodes = (m.rows?.flat() ?? m.nodes ?? []).concat(
+      [m.boss, m.second_boss].filter(n => n?.row != null && n.col != null)
+    );
     const cur = m.current_coord;
     const bossName = m.boss?.name || T.st?.context?.boss?.name || "";
     const secondBoss = m.second_boss?.name || T.st?.context?.second_boss?.name || "";
-    out.push(`${A.bold}${A.brightCyan}${L("本层完整地图", "Full Act Map")}${A.rst}${bossName ? ` · Boss: ${A.brightRed}${bossName}${secondBoss ? " + " + secondBoss : ""}${A.rst}` : ""} ${A.dim}(m/Esc)${A.rst}`);
+    out.push(`${A.bold}${mapColors.brightCyan}${L("本层完整地图", "Full Act Map")}${A.rst}${bossName ? ` · Boss: ${mapColors.brightRed}${bossName}${secondBoss ? " + " + secondBoss : ""}${A.rst}` : ""} ${A.dim}(m/Esc)${A.rst}`);
     const SYM = { Monster: "M", Elite: "E", RestSite: "+", Shop: "$", Treasure: "T", Event: "?", Boss: "B", Ancient: "A" };
-    const COL = { Monster: A.white, Elite: A.brightRed, RestSite: A.brightCyan, Shop: A.brightGreen, Treasure: A.brightYellow, Event: A.magenta, Boss: A.brightRed, Ancient: A.brightYellow };
+    const COL = { Monster: mapColors.white, Elite: mapColors.brightRed, RestSite: mapColors.brightCyan, Shop: mapColors.brightGreen, Treasure: mapColors.brightYellow, Event: mapColors.magenta, Boss: mapColors.brightRed, Ancient: mapColors.brightYellow };
     const byRow = new Map();
     for (const n of nodes) {
       if (!byRow.has(n.row)) byRow.set(n.row, []);
@@ -998,19 +1106,21 @@ function renderOverlayLeft(leftW, maxRows) {
     }
     const rows = Array.from(byRow.keys()).sort((a, b) => b - a);
     const selSet = new Set((T.st?.choices || []).map((c) => `${c.col},${c.row}`));
+    const columns = Array.from({ length: 7 }, (_, i) => ` C${i}`);
+    out.push(`${A.dim}     ${columns.join(" ")}${A.rst}`);
     const lines = rows.map((r) => {
-      const cells = Array(7).fill("  ");
+      const cells = Array(columns.length).fill("   ");
       for (const n of byRow.get(r)) {
         const key = `${n.col},${n.row}`;
         const sym = SYM[n.type] || ".";
-        const col = COL[n.type] || A.white;
-        if (cur && cur.row === n.row && cur.col === n.col) cells[n.col] = `${A.inv}${A.brightYellow}${sym}${A.rst} `;
-        else if (selSet.has(key)) cells[n.col] = `${A.bold}${A.brightGreen}[${sym}]${A.rst}`;
-        else cells[n.col] = `${col}${sym}${A.rst} `;
+        const col = COL[n.type] || mapColors.white;
+        if (cur && cur.row === n.row && cur.col === n.col) cells[n.col] = ` ${A.inv}${mapColors.brightYellow}${sym}${A.rst} `;
+        else if (selSet.has(key)) cells[n.col] = `${A.bold}${mapColors.brightGreen}[${sym}]${A.rst}`;
+        else cells[n.col] = ` ${col}${sym}${A.rst} `;
       }
       return `F${String(r).padStart(2, "0")}  ${cells.join(" ")}`;
     });
-    const win = sliceWindow(lines.length, T.overlayCursor, Math.max(10, maxRows - 4));
+    const win = sliceWindow(lines.length, T.overlayCursor, Math.max(1, maxRows - 3));
     out.push(...lines.slice(win.start, win.end));
     out.push(`${A.dim}M=${L("怪", "Mon")} E=${L("精", "Elt")} +=${L("火", "Rest")} $=${L("商", "Shop")} T=${L("箱", "Trs")} ?=${L("事", "Evt")} B=Boss${A.rst}`);
     return out;
@@ -1045,31 +1155,49 @@ function buildLeftLines(leftW, maxRows) {
   const st = T.st;
   const p = st.player || {};
   const ctx = st.context || {};
-  const extras = [];
-  if (p.stars != null && p.stars > 0) extras.push(`${A.brightYellow}★${p.stars}${A.rst}`);
-  if (Array.isArray(p.orbs) && p.orbs.length) extras.push(`${A.brightCyan}${L("球", "Orbs")}:${p.orbs.map((o) => o.name || o.id).join(",")}${A.rst}`);
-  if (p.arrows != null) extras.push(`${A.brightGreen}${L("箭", "Arr")}:${p.arrows}${A.rst}`);
-
   out.push(
     `${A.bold}${p.name || p.character || T.cfg.character}${A.rst} ${A.dim}Act${ctx.act ?? 1}·F${ctx.floor ?? 0}·A${ctx.ascension ?? T.cfg.ascension}${A.rst}  ` +
-      `${A.brightRed}HP ${p.hp ?? "?"}/${p.max_hp ?? "?"}${A.rst}  ${A.brightYellow}$${p.gold ?? 0}${A.rst}` +
-      (p.block ? `  ${A.brightCyan}${L("挡", "Blk ")}${p.block}${A.rst}` : "") +
-      (p.energy != null ? `  ${A.brightGreen}${L("能 ", "E ")}${p.energy}/${p.max_energy}${A.rst}` : "") +
-      (extras.length ? "  " + extras.join(" ") : "")
+      `${A.brightRed}HP ${p.hp ?? "?"}/${p.max_hp ?? "?"}${A.rst}  ${A.brightYellow}$${p.gold ?? 0}${A.rst}`
   );
-  if (Array.isArray(p.powers) && p.powers.length) {
-    out.push(`${A.dim}${L("状态:", "Buffs:")}${A.rst} ` + p.powers.map((pw) => `${A.cyan}${pw.name}${pw.amount != null ? "×" + pw.amount : ""}${A.rst}`).join(" "));
+  if (st.decision === "combat_play") {
+    const stats = [
+      L("回合", "Round") + " " + st.round,
+      L("格挡", "Block") + " " + (p.block ?? 0),
+      L("能量", "Energy") + " " + st.energy + "/" + st.max_energy,
+    ];
+    if (st.stars > 0) stats.push("★" + st.stars);
+    if (st.arrows?.length) stats.push(L("箭", "Arrows") + " " + st.available_arrows + "/" + st.arrow_slots);
+    out.push(...wrapText(stats.join("  "), leftW));
+
+    const powers = (st.player_powers ?? []).map(pw =>
+      pw.amount == null ? pw.name : pw.name + "×" + pw.amount
+    );
+    const effects = powers.length ? powers.join(" · ") : L("无", "None");
+    out.push(...wrapText(L("状态与能力(a): ", "Effects & Powers(a): ") + effects, leftW));
+  }
+  if (st.orbs?.length) {
+    let line = `${L("充能球", "Orbs")} ${st.orbs.length}/${st.orb_slots ?? st.orbs.length}`;
+    for (const orb of st.orbs) {
+      const item = `[${orb.name || orb.type} ${orb.passive}/${orb.evoke}]`;
+      if (displayWidth(line + " " + item) > leftW) {
+        out.push(A.brightCyan + line + A.rst);
+        line = item;
+      } else {
+        line += " " + item;
+      }
+    }
+    out.push(A.brightCyan + line + A.rst);
   }
   if (p.relics?.length) {
     out.push(
-      `${A.dim}${L("遗物:", "Relics:")}${A.rst} ` +
+      `${A.dim}${L("遗物(i):", "Relics(i):")}${A.rst} ` +
         p.relics.map((r) => `${A.yellow}${r.name}${r.show_counter ? `[${r.counter}]` : ""}${A.rst}`).join(" · ")
     );
   }
   if (p.potions?.length) {
     out.push(
-      `${A.dim}${L("药水(P):", "Potions(P):")}${A.rst} ` +
-        p.potions.map((pt, i) => `${A.brightMagenta}[P${i + 1}]${pt.name}${A.rst}`).join(" · ")
+      `${A.dim}${L("药水(o):", "Potions(o):")}${A.rst} ` +
+        p.potions.map((pt, i) => `${A.brightMagenta}[${i + 1}]${pt.name}${A.rst}`).join(" · ")
     );
   }
   out.push(`${A.dim}${"─".repeat(Math.max(20, leftW - 2))}${A.rst}`);
@@ -1117,9 +1245,9 @@ function buildLeftLines(leftW, maxRows) {
     for (let i = win.start; i < win.end; i++) {
       const n = mapChoices[i];
       const sel = i === T.cursor;
-      const mark = sel ? `${A.brightYellow}▸${A.rst}` : " ";
-      const nc = n.type === "RestSite" ? A.brightCyan : n.type === "Elite" || n.type === "Boss" ? A.brightRed : n.type === "Shop" ? A.brightGreen : n.type === "Treasure" ? A.brightYellow : A.white;
-      const flyTag = n.is_free_travel ? ` ${A.brightCyan}[${L("飞靴", "Fly")}]${A.rst}` : "";
+      const mark = sel ? `${mapColors.brightYellow}▸${A.rst}` : " ";
+      const nc = n.type === "RestSite" ? mapColors.brightCyan : n.type === "Elite" || n.type === "Boss" ? mapColors.brightRed : n.type === "Shop" ? mapColors.brightGreen : n.type === "Treasure" ? mapColors.brightYellow : mapColors.white;
+      const flyTag = n.is_free_travel ? ` ${mapColors.brightCyan}[${L("飞靴", "Fly")}]${A.rst}` : "";
       out.push(`${mark} ${A.bold}[${i + 1}]${A.rst} ${nc}${NODE_LBL[n.type] || n.type}${A.rst}${flyTag} ${A.dim}(F${n.row}, c${n.col})${A.rst}`);
     }
   } else if (dec === "combat_play") {
@@ -1133,7 +1261,7 @@ function buildLeftLines(leftW, maxRows) {
       }
     }
     const incTag = totalInc > 0 ? `  ${A.brightRed}${L("来袭", "Inc")} ${totalInc}${A.rst}` : "";
-    out.push(`${A.bold}${L("敌人", "Enemies")}${A.rst}${incTag} ${A.dim}(${L("t 切换目标", "t target")})${A.rst}`);
+    out.push(`${A.bold}${L("敌人", "Enemies")}${A.rst}${incTag} ${A.dim}(${L("Tab 切换目标", "Tab target")})${A.rst}`);
     (st.enemies || []).forEach((e, i) => {
       if (e.hp <= 0) return;
       const tgt = i === T.targetIdx ? `${A.brightRed}◎${A.rst}` : " ";
@@ -1153,10 +1281,10 @@ function buildLeftLines(leftW, maxRows) {
         if (maxD >= e.hp + (e.block || 0)) { hpCol = A.brightYellow; killTag = ` ${A.brightYellow}[${L("可斩杀", "LETHAL")}]${A.rst}`; }
       }
       const pws = (e.powers || []).slice(0, 4).map((pw) => `${pw.name}${pw.amount != null ? pw.amount : ""}`).join(" ");
-      out.push(` ${tgt} ${A.brightWhite}${e.name}${A.rst} ${hpCol}${e.hp}/${e.max_hp}${A.rst}${e.block ? ` ${A.cyan}${L("挡", "Blk ")}${e.block}${A.rst}` : ""}${killTag} ${A.yellow}[${intent}]${A.rst}${pws ? ` ${A.dim}${pws}${A.rst}` : ""}`);
+      out.push(` ${tgt} #${i + 1} ${A.brightWhite}${e.name}${A.rst} ${hpCol}${e.hp}/${e.max_hp}${A.rst}${e.block ? ` ${A.cyan}${L("挡", "Blk ")}${e.block}${A.rst}` : ""}${killTag} ${A.yellow}[${intent}]${A.rst}${pws ? ` ${A.dim}${pws}${A.rst}` : ""}`);
     });
     out.push("");
-    out.push(`${A.bold}${L("手牌", "Hand")}${A.rst} ${A.dim}(${L("1-9 出牌 · e/空格 结束回合", "1-9 Play · e/Space End Turn")})${A.rst}`);
+    out.push(`${A.bold}${L("手牌", "Hand")}${A.rst} ${A.dim}(${L("v 出牌预测 · f 闪电预测 · e 结束", "v Preview · f Lightning · e End")})${A.rst}`);
     const hand = st.hand || [];
     const win = sliceWindow(hand.length, T.cursor, Math.max(5, maxRows - out.length - 2));
     for (let i = win.start; i < win.end; i++) {
@@ -1191,7 +1319,8 @@ function buildLeftLines(leftW, maxRows) {
     out.push(`${A.bold}${A.brightCyan}${stripRich(st.prompt || st.title || L("选择卡牌", "Select Cards"))}${A.rst}` +
       (multi ? ` ${A.brightYellow}(${T.pendingSel.length}/${minSel === maxSel ? maxSel : minSel + "-" + maxSel})${A.rst}` : ""));
     if (multi) {
-      out.push(`${A.dim}${L("Space/1-9 勾选 · Enter 确认提交", "Space/1-9 Toggle · Enter Confirm")}${st.can_skip !== false ? ` · ${L("0 跳过", "0 Skip")}` : ""}${A.rst}`);
+      out.push(`${A.dim}${L("↑↓ 移动 · x/空格勾选 · Enter 提交", "↑↓ Move · x/Space Toggle · Enter Submit")}${A.rst}`);
+      out.push(`${A.dim}${L("1-9 快选 · :10 回车勾选第10张", "1-9 Quick pick · :10 Enter toggles #10")}${st.can_skip !== false ? ` · ${L("0 跳过", "0 Skip")}` : ""}${A.rst}`);
     } else if (st.can_skip !== false) {
       out.push(`${A.dim}${L("1-9/Enter 选择 · 0 跳过", "1-9/Enter Pick · 0 Skip")}${A.rst}`);
     }
@@ -1202,7 +1331,7 @@ function buildLeftLines(leftW, maxRows) {
       const sel = i === T.cursor;
       const checked = T.pendingSel.includes(i);
       const box = multi ? (checked ? `${A.brightGreen}[✓]${A.rst} ` : `${A.dim}[ ]${A.rst} `) : "";
-      const num = i < 9 ? `[${i + 1}]` : `(${i + 1})`;
+      const num = `[${i + 1}]`;
       out.push(`${sel ? A.brightYellow + "▸" + A.rst : " "} ${A.bold}${num}${A.rst} ${box}${fmtCard(cards[i])}`);
     }
     if (win.end < cards.length) out.push(`  ${A.dim}▼ +${cards.length - win.end}${A.rst}`);
@@ -1280,7 +1409,7 @@ function renderScreen() {
   const rightW = split ? cols - leftW - 3 : cols - 2;
   const maxBodyRows = Math.max(12, rows - 5);
 
-  const left = buildLeftLines(leftW, maxBodyRows);
+  const left = buildLeftLines(leftW, !split && ["relics", "inspect"].includes(T.overlay) ? Math.floor(maxBodyRows / 2) : maxBodyRows);
   const right = [
     `${A.bold}${A.brightCyan}${T.peekTitle}${A.rst}`,
     `${A.dim}${"─".repeat(Math.max(12, rightW - 1))}${A.rst}`,
@@ -1299,7 +1428,8 @@ function renderScreen() {
       body.push(`${fitWidth(left[i] || "", leftW)} ${A.dim}│${A.rst} ${truncateAnsi(right[i] || "", rightW)}`);
     }
   } else {
-    body.push(...left.map((l) => truncateAnsi(l, leftW)), `${A.dim}${"─".repeat(leftW)}${A.rst}`, ...right.slice(0, 10).map((l) => truncateAnsi(l, rightW)));
+    if (T.overlay === "piles") body.push(...left);
+    else body.push(...left.map((l) => truncateAnsi(l, leftW)), `${A.dim}${"─".repeat(leftW)}${A.rst}`, ...right.slice(0, 10).map((l) => truncateAnsi(l, rightW)));
   }
 
   const footer = T.cmdMode
@@ -1307,8 +1437,8 @@ function renderScreen() {
     : `${A.dim}${"─".repeat(Math.min(cols - 1, 118))}${A.rst}\n` +
       `${A.dim}${truncateAnsi(
         L(
-          "[↑/↓] 透视 [1-9/Enter] 执行 [0] 跳过/离开 [e] 结束 [t] 目标 [P] 药水 [d] 牌组 [m] 全图 [p] 牌堆 [u/r/b] 撤/重/退 [:] 命令 [Esc] 老板键 [q] 退出",
-          "[↑/↓] Peek [1-9/Enter] Act [0] Skip/Leave [e] End [t] Target [P] Potions [d] Deck [m] Map [p] Piles [u/r/b] Undo/Retry/Back [:] Cmd [Esc] Boss [q] Quit"
+          "[↑/↓] 透视 [1-9/Enter] 执行 [0] 跳过/离开 [e] 结束 [Tab] 目标 [o] 药水 [d] 牌组 [m] 全图 [p] 牌堆 [u/r/b] 撤/重/退 [:] 命令 [Esc] 老板键 [q] 退出",
+          "[↑/↓] Peek [1-9/Enter] Act [0] Skip/Leave [e] End [Tab] Target [o] Potions [d] Deck [m] Map [p] Piles [u/r/b] Undo/Retry/Back [:] Cmd [Esc] Boss [q] Quit"
         ),
         cols - 1
       )}${A.rst}`;
@@ -1523,6 +1653,16 @@ async function submitMultiSelect() {
 async function runTextCommand(raw) {
   const t = String(raw || "").trim();
   if (!t) return;
+  if (T.phase === "play" && !T.overlay && T.st?.decision === "card_select" && /^[1-9]\d*$/.test(t)) {
+    const idx = Number(t) - 1;
+    if (!T.st.cards?.[idx]) {
+      setStatus(L("没有这个编号的牌", "Invalid card number"), true);
+      return;
+    }
+    T.cursor = idx;
+    await doActionAt(idx);
+    return;
+  }
   const low = t.toLowerCase();
 
   const langM = low.match(/^\/?lang\s+(zh|cn|en)$/);
@@ -1741,10 +1881,17 @@ async function main() {
 
     // Overlay handling
     if (T.overlay) {
+      if (T.overlay === "inspect" && str === T.overlayData.key) { T.overlay = null; await draw(); return; }
+      if (str === "i" && T.overlay === "relics") { T.overlay = null; await draw(); return; }
       if (str === "d" && T.overlay === "deck") { T.overlay = null; await draw(); return; }
       if (str === "m" && T.overlay === "map") { T.overlay = null; await draw(); return; }
+      if (str === "c" && T.overlay === "piles") {
+        T.overlayCursor = T.discardRow;
+        await draw();
+        return;
+      }
       if (str === "p" && T.overlay === "piles") { T.overlay = null; await draw(); return; }
-      if (str === "P" && T.overlay === "potions") { T.overlay = null; await draw(); return; }
+      if (str === "o" && T.overlay === "potions") { T.overlay = null; await draw(); return; }
       if (key?.name === "up" || str === "k") {
         T.overlayCursor = Math.max(0, T.overlayCursor - 1);
         await draw();
@@ -1752,6 +1899,9 @@ async function main() {
       }
       if (key?.name === "down" || str === "j") {
         const maxLen = T.overlay === "deck" ? (T.st?.player?.deck?.length || 1)
+          : T.overlay === "relics" ? (T.st?.player?.relics?.length || 1)
+          : T.overlay === "inspect" ? T.overlayData.items.length
+          : T.overlay === "piles" ? T.pileMaxScroll + 1
           : T.overlay === "potions" ? (T.st?.player?.potions?.length || 1)
           : 40;
         T.overlayCursor = Math.min(Math.max(0, maxLen - 1), T.overlayCursor + 1);
@@ -1842,7 +1992,7 @@ async function main() {
       } else {
         await doActionAt(T.phase === "setup" ? T.charIdx : T.cursor);
       }
-    } else if (str === " " && T.phase === "play" && T.st?.decision === "card_select" && (T.st.max_select || 1) > 1) {
+    } else if ((str === "x" || str === " " || key?.name === "space") && T.phase === "play" && T.st?.decision === "card_select" && (T.st.max_select || 1) > 1) {
       await doActionAt(T.cursor);
     } else if (str === "0") {
       await doActionAt(-1);
@@ -1853,7 +2003,7 @@ async function main() {
         const r = await engine.handleCommand({ cmd: "action", action: "end_turn" });
         applyState(r);
       }
-    } else if (str === "t" && T.phase === "play" && T.st?.decision === "combat_play") {
+    } else if (key?.name === "tab" && T.phase === "play" && T.st?.decision === "combat_play") {
       const enemies = T.st.enemies || [];
       if (enemies.length > 1) {
         for (let s = 1; s <= enemies.length; s++) {
@@ -1861,10 +2011,15 @@ async function main() {
           if (enemies[cand]?.hp > 0) { T.targetIdx = cand; break; }
         }
       }
+    } else if (["a", "v", "f"].includes(str) && T.phase === "play" && T.st?.decision === "combat_play") {
+      await inspectCombat(str);
+    } else if (str === "i" && T.phase === "play" && T.st) {
+      T.overlay = "relics";
+      T.overlayCursor = 0;
     } else if (str === "d" && T.phase === "play" && T.st) {
       T.overlay = "deck";
       T.overlayCursor = 0;
-    } else if (str === "P" && T.phase === "play" && T.st) {
+    } else if (str === "o" && T.phase === "play" && T.st) {
       T.overlay = "potions";
       T.overlayCursor = 0;
     } else if (str === "p" && T.phase === "play" && T.st) {

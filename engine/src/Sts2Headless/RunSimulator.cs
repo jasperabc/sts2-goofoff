@@ -800,7 +800,8 @@ public class RunSimulator
 
         try
         {
-            int replay = c.BaseReplayCount + c.ExtraReplayThisTurn + c.GetEnchantedReplayCount();
+            // GetEnchantedReplayCount already includes base and temporary replay.
+            int replay = c.GetEnchantedReplayCount();
             if (replay > 0)
                 dict["replay_count"] = replay;
         }
@@ -828,6 +829,7 @@ public class RunSimulator
 
         if (includeCombatFlags)
         {
+            if (c.Id.Entry == "HIDDEN_GEM") dict["has_draw_peek"] = true;
             try { if (c.ShouldGlowGold) dict["glow_gold"] = true; } catch { }
             try { if (c.ShouldGlowRed) dict["glow_red"] = true; } catch { }
             try
@@ -962,7 +964,7 @@ public class RunSimulator
                 ["decision"] = "peek",
                 ["draw"] = drawCards.Take(30).Select(c => (object)ExportCardPreview(c)).ToList(),
                 ["draw_count"] = drawCards.Count,
-                ["discard"] = discCards.Take(30).Select(c => (object)ExportCardPreview(c)).ToList(),
+                ["discard"] = discCards.Select(c => (object)ExportCardPreview(c)).ToList(),
                 ["discard_count"] = discCards.Count,
                 ["exhaust"] = exCards.Take(30).Select(c => (object)ExportCardPreview(c)).ToList(),
                 ["exhaust_count"] = exCards.Count,
@@ -1639,6 +1641,34 @@ public class RunSimulator
 
             var card = hand[cardIndex];
             var sections = new List<Dictionary<string, object?>>();
+
+            if (card.Id.Entry == "HIDDEN_GEM")
+            {
+                // Mirror v0.115.0 HiddenGem.OnPlay, preserving pile order and the live RNG.
+                var draw = pcs.DrawPile.Cards.ToList();
+                var eligible = draw.Where(c => !c.Keywords.Contains(CardKeyword.Unplayable)
+                    && c.Type is not (CardType.Curse or CardType.Quest)
+                    && c.GetEnchantedReplayCount() < 1).ToList();
+                var preferred = eligible.Where(c => c.Type is CardType.Attack or CardType.Skill or CardType.Power).ToList();
+                var rng = new Rng(_runState.Rng.CombatCardSelection.ToSerializable());
+                var target = eligible.Count == 0 ? null : rng.NextItem(preferred.Count > 0 ? preferred : eligible);
+                var zh = _loc.Lang == "zh";
+                if (target == null)
+                {
+                    sections.Add(new() { ["kind"] = "cards", ["cards"] = Array.Empty<object>(),
+                        ["label"] = zh ? "无可重放目标" : "No eligible replay target" });
+                }
+                else
+                {
+                    var position = draw.FindIndex(c => ReferenceEquals(c, target)) + 1;
+                    var amount = card.DynamicVars["Replay"].IntValue;
+                    sections.Add(new() {
+                        ["kind"] = "cards", ["cards"] = new[] { ExportCardPreview(target) },
+                        ["draw_position"] = position, ["replay_added"] = amount,
+                        ["label"] = zh ? $"抽牌堆第{position}张 · 重放+{amount}" : $"Draw #{position} · Replay +{amount}"
+                    });
+                }
+            }
 
             // 1. 抽牌类手牌（带 Cards 动态变量，且描述含抽/Draw）
             if (card.DynamicVars.ContainsKey("Cards"))
@@ -5028,10 +5058,12 @@ public class RunSimulator
             ["amount"] = pw.Amount,
         }).ToList();
 
+        var rng = player.RunState.Rng.CombatTargets.ToSerializable();
         var result = new Dictionary<string, object?>
         {
             ["type"] = "decision",
             ["decision"] = "combat_play",
+            ["target_rng"] = $"{rng.counter}:{rng.state0}:{rng.state1}:{rng.state2}:{rng.state3}",
             ["context"] = RunContext(),
             ["round"] = combatState?.RoundNumber ?? 0,
             ["energy"] = pcs?.Energy ?? 0,

@@ -144,6 +144,7 @@ class Program
                 );
             }
 
+            case "preview_action":
             case "action":
             {
                 var action = cmd.GetProperty("action").GetString() ?? "";
@@ -163,6 +164,8 @@ class Program
                         };
                     }
                 }
+                if (cmd.GetProperty("cmd").GetString() == "preview_action")
+                    return TargetPreview.Run(sim, action, actionArgs);
                 return sim.ExecuteAction(action, actionArgs);
             }
 

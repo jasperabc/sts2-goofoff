@@ -150,10 +150,14 @@ node scripts/install.mjs --target cursor --name "Profiler"
 | :---: | :--- |
 | `1` – `9` | Play card / choose option / enter map node / buy shop item |
 | `e` / `Space` | End turn |
-| `t` | Cycle enemy target |
+| `Tab` (TUI) / `t` (Web) | Cycle enemy target |
+| `v` (TUI) | Simulate the highlighted hand card and inspect card damage and Lightning targets in hit order |
+| `f` (TUI) | Preview Lightning targets if you end the turn now |
+| `a` (TUI) | Inspect player and enemy effects, stacks and descriptions |
 | `p` | Toggle live pile drawer (draw order / post-shuffle / discard / exhaust) |
 | **`l`** | **Toggle Stealth TypeScript Code Overlay / Play Logs** |
 | `u` / `r` / `b` | Undo last step / restart combat / rollback to map |
+| `i` (TUI) | Inspect held relic effects and counters. ↑/↓ to select, i or Esc to close |
 | `m` / `d` / `n` | Full SVG map / deck view / new run setup (6 chars, 4 modes, A0–A10) |
 | **`Esc`** | **Instant Boss Key** (0.1s switch to passing CI/CD build log) |
 
