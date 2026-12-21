@@ -1188,18 +1188,6 @@ function buildLeftLines(leftW, maxRows) {
     }
     out.push(A.brightCyan + line + A.rst);
   }
-  if (p.relics?.length) {
-    out.push(
-      `${A.dim}${L("遗物(i):", "Relics(i):")}${A.rst} ` +
-        p.relics.map((r) => `${A.yellow}${r.name}${r.show_counter ? `[${r.counter}]` : ""}${A.rst}`).join(" · ")
-    );
-  }
-  if (p.potions?.length) {
-    out.push(
-      `${A.dim}${L("药水(o):", "Potions(o):")}${A.rst} ` +
-        p.potions.map((pt, i) => `${A.brightMagenta}[${i + 1}]${pt.name}${A.rst}`).join(" · ")
-    );
-  }
   out.push(`${A.dim}${"─".repeat(Math.max(20, leftW - 2))}${A.rst}`);
   if (T.upgradeNotice) {
     out.push(`${A.brightGreen}↑ ${T.upgradeNotice}${A.rst}`);
